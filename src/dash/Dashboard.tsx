@@ -6,8 +6,7 @@ import "@fontsource/ibm-plex-sans/600.css";
 import "./dashboard.css";
 import { useStore } from "../store";
 import { TARIFA_COLORS } from "../lib/constants";
-import { esDomestica, MES_DESDE, MES_HASTA, FACTOR_ATIPICO, GRUPO_BT, normTarifa, FC_DEFECTO, LIMITE_DOMESTICA_KW, MIN_MUESTRA, PDBT_MAX_KW, FACTOR_VERANO, NOMBRE_VERANO, DISPERSION_PATRON, MIN_KW_ATIPICO, MIN_KWH_ATIPICO, MOTIVO_SIN_PRECIO, RESPALDO_CONSUMO, TAR_DEMANDA, buildRows, kwPorConsumo, limiteKw, normTxt, referenciaFc, type Row } from "./rows";
-import { aplicarOficial, cargarOficial, type Oficial } from "./tarifas";
+import { esDomestica, MES_DESDE, MES_HASTA, FACTOR_ATIPICO, GRUPO_BT, normTarifa, FC_DEFECTO, LIMITE_DOMESTICA_KW, MIN_MUESTRA, PDBT_MAX_KW, FACTOR_VERANO, NOMBRE_VERANO, DISPERSION_PATRON, MIN_KW_ATIPICO, MIN_KWH_ATIPICO, MOTIVO_SIN_PRECIO, RESPALDO_CONSUMO, TAR_DEMANDA, delPeriodo, kwPorConsumo, limiteKw, normTxt, type Row } from "./rows";
 
 type Cfg = any;
 type Tab = "pg" | "co" | "dm" | "pc" | "np";
@@ -100,8 +99,11 @@ const nRec = (a: Row[]) => distinct(a, (r) => r.rpu);
 /** Agrega los periodos de cada RPU en una fila por recibo */
 const porRecibo = (a: Row[]) => [...by(a, (r) => r.rpu)].map(([rpu, x]) => {
   const pers = x.map((r) => r.per).sort();
-  return { rpu, r: x[0], n: x.length, desde: pers[0], hasta: pers[pers.length - 1], kwh: sum(x, kwh), kwMax: Math.max(0, ...x.map((r) => r.kw)),
-    total: sum(x, tot), cfe: x.some((r) => r.src === "cfe"), exc: x.filter((r) => r.kw > PDBT_MAX_KW).length };
+  // kW máx. = el mes más alto ya validado (una lectura descartada no cuenta)
+  return { rpu, r: x[0], n: x.length, desde: pers[0], hasta: pers[pers.length - 1], kwh: sum(x, kwh), kwMax: Math.max(0, ...x.map((r) => (r.kwOk ? r.kw : 0))),
+    total: sum(x, tot), cfe: x.some((r) => r.src === "cfe"), exc: x.filter((r) => r.kw > PDBT_MAX_KW).length,
+    /** Meses con lectura real del medidor: base del promedio mensual (los de lectura estimada no cuentan, igual que en el mapa) */
+    leidos: x.filter((r) => !r.lecEst).length };
 });
 const XT = { ticks: { maxTicksLimit: 12 } };
 
@@ -389,14 +391,14 @@ export function Dashboard({ onBack }: { onBack: () => void }) {
   const [gk, setGk] = useState<GK>("tar");
   const [tsel, setTsel] = useState("");   // demanda máxima individual: "" = general
   const [q, setQ] = useState(""); const [zc, setZc] = useState("");
-  const [of, setOf] = useState<Oficial | null>(null);
+  /* Tarifas CFE y NodosP: los carga el worker junto con los datos (el costeo es parte de la limpieza única) */
+  const of = model?.oficial ?? null;
   const zonaRef = useRef<HTMLSelectElement>(null);
   const tabsRef = useRef<HTMLElement>(null);
 
-  useEffect(() => { let vivo = true; cargarOficial().then((o) => { if (vivo) setOf(o); }); return () => { vivo = false; }; }, []);
-
-  const base = useMemo(() => (model ? buildRows(model) : []), [model]);
-  const rows = useMemo(() => aplicarOficial(base, of), [base, of]);
+  /* Los datos ya llegan limpios, validados, estimados y costeados desde el worker: son los mismos que lee el mapa.
+     Aquí solo se toman los meses del periodo del proyecto (el mismo de la línea de tiempo del mapa). */
+  const rows = useMemo(() => (model ? delPeriodo(model.rows) : []), [model]);
   /**
    * Colores fijos por zona, municipio y zona de carga (no cambian con filtros ni pestañas):
    *  · zona: por el orden de la zona en el modelo (id)
@@ -685,14 +687,15 @@ export function Dashboard({ onBack }: { onBack: () => void }) {
       .map(([k, a]) => ({ k, n: a.length, rep: a.filter((r) => r.kwOk).length, rpu: nRec(a) })).sort((a, b) => b.n - a.n);
     const val = { meses: conKw.length, rpu: nRec(conKw), fix: fix.sort((a, b) => Math.abs(b.kwOrig - b.kw) - Math.abs(a.kwOrig - a.kw)), motivos,
       corr: fix.filter((r) => r.kwOk).length, desc: fix.filter((r) => !r.kwOk).length };
-    const ref = referenciaFc(R), E = R.filter((r) => r.kwSrc === "estimada"), em = by(E, (r) => r.per), ems = keys(em);
+    // El factor de carga es el que se usó para estimar (uno solo para todo, calculado en el worker), no uno del filtro
+    const ref = model!.refFc, E = R.filter((r) => r.kwSrc === "estimada"), em = by(E, (r) => r.per), ems = keys(em);
     // Demanda estimada típica: mediana de la demanda máxima estimada de cada inmueble; el rango usa los cuartiles del FC
     const tipE = (fn: (r: Row) => number) => mediana([...by(E, (r) => r.rpu).values()].map((a) => Math.max(...a.map(fn))));
     void ems; void em;
     const est = { ref, n: nRec(E), meses: E.length, pico: tipE((r) => r.kwEst), max: Math.max(0, ...E.map((r) => r.kwEst)), bajo: tipE((r) => kwPorConsumo(r, ref.fcAlto)), alto: tipE((r) => kwPorConsumo(r, ref.fcBajo)),
       tar: [...new Set(E.map((r) => r.tar))].sort(ordTar).join(", ") };
     return { cmp, ch2, ch3, chL, uso, indiv, grupos, D, PD, exc, L, proy, val, est, medidos: nRec(R.filter((r) => r.kwSrc === "medida")) };
-  }, [R, theme, gkEf, tsel, v, colores]);
+  }, [R, theme, gkEf, tsel, v, colores, model]);
 
   /* ── Subtotal del recibo contra el cálculo con la tabla oficial de CFE (tarifas con demanda) ── */
   const t = useMemo(() => {
@@ -958,7 +961,7 @@ export function Dashboard({ onBack }: { onBack: () => void }) {
     pg: [["Gasto total sin IVA" + etqF, M(T)], ["Consumo total" + etqF, N(K / 1000) + " MWh"],
       ...v.anual.flatMap((a): [string, string][] => [
         [`Consumo ${a.y}${a.meses < 12 ? ` (${a.meses} meses)` : ""}${etqF}`, N(a.kwh / 1000) + " MWh"],
-        [`Demanda máxima del mes pico ${a.y}${a.meses < 12 ? ` (${a.meses} meses)` : ""}${etqF}`, `${MW(a.picoKw)} · ${a.picoMes}`]]),
+        [`Suma de demandas del mes pico ${a.y}${a.meses < 12 ? ` (${a.meses} meses)` : ""}${etqF}`, `${MW(a.picoKw)} · ${a.picoMes}`]]),
       ["Costo promedio sin IVA", P(costoProm) + " /kWh"],  ["Inmuebles", N(distinct(R, (r) => r.i))]],
     co: [["Consumo total" + etqF, N(K / 1000) + " MWh"], ["Consumo mensual promedio", N(K / 1000 / Math.max(1, persF.length)) + " MWh"],
       ["Consumo promedio por recibo", N(K / Math.max(1, nRec(R))) + " kWh"], ["Meses con lectura estimada", N(v.lecEst.length)], ["Meses con consumo atípico", N(v.consAt.length)]],
@@ -1075,7 +1078,7 @@ export function Dashboard({ onBack }: { onBack: () => void }) {
                 <thead><tr><th>RPU</th><th>Inmueble</th><th>Dependencia</th><th>Municipio</th><th>Tarifa</th><th>Historial</th><th className="n">Meses</th><th className="n">Consumo (kWh)</th><th className="n">Promedio mensual (kWh)</th><th className="n">% del consumo</th></tr></thead>
                 <tbody>{co.top.map((x) => (
                   <tr key={x.rpu}><td>{x.rpu}</td><td>{model.props[x.r.i].nombre}</td><td>{x.r.dep}</td><td>{x.r.mun}</td><td>{x.r.tar}</td><td>{x.desde} a {x.hasta}</td><td className="n">{x.n}</td>
-                    <td className="n">{N(x.kwh)}</td><td className="n">{N(x.kwh / Math.max(1, x.n))}</td><td className="n">{PCT(x.kwh, K)}</td></tr>
+                    <td className="n">{N(x.kwh)}</td><td className="n">{N(x.kwh / Math.max(1, x.leidos))}</td><td className="n">{PCT(x.kwh, K)}</td></tr>
                 ))}</tbody>
               </table></div>
             </div>
@@ -1232,7 +1235,7 @@ export function Dashboard({ onBack }: { onBack: () => void }) {
           <div className="d-grid">
             {!of?.nodos ? <Falta que="catálogo de NodosP" cmd="node scripts/scrape-nodosp-cenace.mjs" /> : <>
               {n.ch && <div className="d-card w12"><Cab t={`Costo y consumo por ${n.dimN}`} info={INF.nc} /><Nota nat="zona de carga" act={n.dimN} /><Grafica config={n.ch} theme={theme} modos={["log"]} />
-                <p className="d-mut"><b>Nota:</b> las zonas de carga son una estimación. No se tiene el NodoP exacto de cada inmueble, así que a cada recibo se le asigna la zona de carga de su municipio según el catálogo de CENACE; los montos por zona de carga son aproximados.</p></div>}
+                <p className="d-mut"><b>Nota:</b> las zonas de carga son en parte una estimación. Si el inmueble tiene capturado su NodoP y está en el catálogo de CENACE, se usa su zona de carga; si no, la más frecuente entre los NodosP de su municipio. Los montos de los inmuebles asignados por municipio son aproximados.</p></div>}
               <div className="d-card w12"><h2>Resumen por zona de carga</h2>
                 <div className="d-tw"><table>
                   <thead><tr><th>Zona de carga</th><th>División CFE</th><th className="n">NodosP</th><th>Municipios</th><th className="n">Inmuebles</th><th className="n">MWh</th><th className="n">Gasto</th><th className="n">$/kWh</th><th className="n">Demanda típica</th><th className="n">Inmueble más grande</th></tr></thead>
