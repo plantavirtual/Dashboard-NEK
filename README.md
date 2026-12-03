@@ -44,7 +44,7 @@ Los datos de inmuebles y su historial de recibos se leen de **Supabase** (esquem
   3. **Inmuebles individuales** (zoom ≥ 12): solo puntos, con mapa de calles (desde zoom 11).
 - **Colorear por** medidas del recibo (consumo kWh, precio $/kWh, demanda kW) o por características (dependencia, tarifa, interconexión fotovoltaica/NETMET, ubicación validada).
 - **Filtros** por dependencia y por mes de fin del último recibo.
-- **Línea de tiempo** de 13 meses (feb 2025 – feb 2026) con reproducción automática y barra de cobertura por mes.
+- **Línea de tiempo** de 14 meses (ene 2025 – feb 2026, el mismo periodo del tablero) con reproducción automática y barra de cobertura por mes.
 - **Tarjeta al pasar el cursor** sobre un punto y **panel lateral** con el detalle del inmueble: datos generales, promedios de los últimos 12 meses y cuatro gráficas del historial completo (consumo, demanda, importe y precio por kWh).
 - Leyenda con escala logarítmica por percentiles 2–98, interruptor para ocultar puntos, controles de zoom.
 
@@ -199,7 +199,9 @@ mapa-inmuebles/
     │   ├── types.ts             # Tipos: RawData, Prop, Model, Scale, ZoneInfo, SubInfo…
     │   ├── useModelLoader.ts    # Arranca el Web Worker y conecta sus mensajes con el store
     │   ├── model.worker.ts      # Worker: Supabase paginado, caché IndexedDB, modo archivo
-    │   └── buildModel.ts        # Construye el modelo: matrices tipadas, zonas, subgrupos, escalas, GeoJSON
+    │   ├── buildModel.ts        # Construye el modelo: matrices tipadas, zonas, subgrupos, escalas, GeoJSON
+    │   ├── registros.ts         # Limpieza única: meses repetidos, tarifa, validación y estimación de demanda (mapa y tablero)
+    │   └── oficial.ts           # Carga de JSON oficiales, costeo con tabla CFE, zona de carga (corre en el worker)
     │
     ├── lib/
     │   ├── constants.ts         # CONFIG, paletas, niveles de zoom, uso de suelo, etiquetas de contexto
@@ -234,8 +236,8 @@ mapa-inmuebles/
     └── dash/                    # Tablero de recibos (se carga de forma diferida)
         ├── Dashboard.tsx        # Pestañas, filtros, KPIs, gráficas Chart.js, tablas
         ├── dashboard.css        # Estilos del tablero (claro/oscuro, responsivo, impresión)
-        ├── rows.ts              # Aplanado del historial, validación y estimación de demanda
-        ├── tarifas.ts           # Carga de JSON oficiales, costeo con tabla CFE, zona de carga
+        ├── rows.ts              # Reexporta data/registros.ts (compatibilidad)
+        ├── tarifas.ts           # Reexporta data/oficial.ts (compatibilidad)
         └── historial.ts         # Utilidad para convertir registros a columnas (no se usa aún)
 ```
 
@@ -516,6 +518,18 @@ El modelo evita miles de objetos y usa **matrices tipadas**, que se **transfiere
 - **Mes inicial**: el último en el que al menos la mitad de los inmuebles con historial tiene registro.
 - **GeoJSON de puntos** generado una sola vez como texto, con la clase de color de cada mes en propiedades planas (`k0…`, `p0…`, `w0…`). En el hilo principal se convierte en un `Blob` y MapLibre lo procesa en su worker.
 
+### 11.3.1 Limpieza única (mapa y tablero leen los mismos datos)
+
+La limpieza, las estimaciones, la normalización y el costeo corren **una sola vez en el worker**, dentro de `buildModel`, antes de que el mapa o el tablero lean nada. Así las dos secciones dan las mismas cifras para el mismo inmueble y mes.
+
+1. **Meses repetidos** (mismo inmueble y mes): se conserva uno, con la regla `calidadMes` (primero el que trae precio sin IVA, luego subtotal, luego el de más kWh).
+2. **Tarifa normalizada** (`normTarifa`) en cada mes; la tarifa del inmueble es la de su último recibo.
+3. **Lectura estimada:** cuenta como 0 kWh en sumas y no entra a promedios (el kWh original queda en `Row.kwhOrig`).
+4. **Demanda:** validación (`validarDemanda`) y estimación con el consumo para recibos sin lectura (`estimarDemanda`), con un solo factor de carga (`model.refFc`). El mapa colorea y promedia con esa demanda (`model.kwe`; `model.kws` dice si es medida o estimada).
+5. **Costo sin IVA:** subtotal del recibo; si falta, tabla oficial de CFE (`aplicarOficial`). El worker carga `tarifas-cfe-tamaulipas.json` y `nodosp-tamaulipas.json` y los deja en `model.oficial`.
+
+El resultado queda en `model.rows` (un `Row` por mes del historial completo, `Row.j` = posición en las columnas planas). El tablero solo toma los meses del periodo (`delPeriodo`); el mapa lee las columnas derivadas (`hKwE`, `hKwS`, `hKwO`, `hFix`, `hCos`, `hCosS`, `kwe`, `kws`).
+
 ### 11.4 Estado global (`store.ts`)
 
 `model`, `loading`, `source`, `toast`, `month`, `colorBy`, `dep`, `fin`, `ptsOn`, `playing`, `selected`, `hoverPoint`, `hoverKey`, `view`. Cuando llegan datos frescos de un modelo del mismo tamaño, **se conservan** el mes, el filtro y el inmueble seleccionado.
@@ -603,7 +617,7 @@ Punto de quiebre principal a **760 px** (`styles.css`): en pantallas angostas el
 
 ## 13. El tablero de recibos (`#recibos`)
 
-Usa el mismo historial ya cargado por el mapa (no hace otra consulta) y los dos JSON oficiales de `public/data/`.
+Usa los mismos datos ya limpios del mapa (`model.rows`, ver §11.3.1): no hace otra consulta ni vuelve a limpiar. Los JSON oficiales de `public/data/` los carga el worker.
 
 ### 13.1 Encabezado y filtros
 
@@ -625,8 +639,8 @@ Usa el mismo historial ya cargado por el mapa (no hace otra consulta) y los dos 
 ### 13.3 Reglas de cálculo (`dash/rows.ts`)
 
 - **Recibo = RPU.** Cada RPU es un archivo de recibo; las filas son los meses de su historial. «Recibos» cuenta RPU distintos.
-- Solo se usan meses desde **`ANIO_DESDE` = 2025**.
-- **Meses repetidos** de un mismo RPU cuentan una vez: se prefiere el que trae importe, luego el que trae precio impreso, y si empatan el de mayor consumo.
+- Periodo: **`CONFIG.mesInicio` a `CONFIG.mesFin`** (`lib/constants.ts`), el mismo de la línea de tiempo del mapa.
+- **Meses repetidos** de un mismo RPU cuentan una vez (en el worker, §11.3.1): se prefiere el que trae precio sin IVA, luego el que trae subtotal, y si empatan el de mayor consumo.
 - **Tarifas normalizadas:** «Tarifa 1A», «1a», «GDMT-H», «gdmth » se unifican.
 - **Precio atípico:** $/kWh efectivo fuera de 0.80 – 10.00 se marca para revisión.
 
@@ -648,14 +662,13 @@ El mes que falla se reemplaza con la **media de los meses válidos del RPU** (si
 
 Cada mes toma su costo de la primera fuente disponible:
 
-1. **Importe del recibo** (formato 2).
-2. **kWh × precio impreso** (formato 1).
-3. **Tabla oficial de CFE** de su grupo tarifario y mes.
-4. Sin costo.
+1. **Subtotal del recibo sin IVA** (`historial.subtotal`), para todas las tarifas, GDMTH incluida.
+2. **Tabla oficial de CFE** de su división y mes, sin IVA, solo si el mes no trae subtotal.
+3. Sin costo.
 
-**GDMTH** siempre se costea con la tabla oficial de CFE; lo facturado queda para comparar (la pestaña de metodología muestra facturado, calculado y la diferencia en %).
+El cálculo con la tabla se guarda siempre en `Row.calc` para compararlo con el subtotal. El mapa muestra este mismo costo en la ficha del inmueble.
 
-Fórmula con la tabla oficial: cargos `$/mes` × 1, `$/kWh` × kWh, `$/kW` × demanda facturable, más **IVA 16 %**.
+Fórmula con la tabla oficial: cargos `$/mes` × 1, `$/kWh` × kWh, `$/kW` × demanda facturable, **sin IVA** (`IVA = 0`).
 
 - Demanda facturable = mín(kW máx., kWh / (24 · días · FC)), con `FACTOR_CARGA` GDMTH 0.57 y GDMTO 0.55.
 - Si la tabla trae energía por horario y el recibo no desglosa, se reparte con `PERFIL_HORARIO`: base 20 %, intermedia 62 %, semipunta 0 %, punta 18 %.
@@ -777,7 +790,7 @@ Después de regenerarlos basta con recargar el tablero (se piden con `no-cache`)
 | `CONFIG.pageSize` | `1000` | Filas por petición (límite por omisión de Supabase) |
 | `CONFIG.concurrency` | `8` | Peticiones en paralelo por vista |
 | `CONFIG.cacheMinutes` | `10` | Vigencia del caché IndexedDB |
-| `CONFIG.mesInicio` / `mesFin` | `"2025-02"` / `"2026-02"` | Meses de la línea de tiempo del mapa |
+| `CONFIG.mesInicio` / `mesFin` | `"2025-01"` / `"2026-02"` | Periodo del proyecto: línea de tiempo del mapa **y** tablero |
 | `CONFIG.endColumn` | `"recibo_fin"` | Columna del fin del último recibo |
 | `VIEW2`, `VIEW3` | `8.5`, `12` | Zooms de cambio de vista |
 | `ZOOM_CALLES` | `11` | Zoom donde aparece el mapa de calles |
@@ -792,7 +805,7 @@ Después de regenerarlos basta con recargar el tablero (se piden con `no-cache`)
 
 | Constante | Valor | Descripción |
 |---|---|---|
-| `ANIO_DESDE` | `2025` | Primer año del tablero |
+| `MES_DESDE` / `MES_HASTA` | `CONFIG.mesInicio` / `CONFIG.mesFin` | Periodo del tablero (el mismo del mapa) |
 | `PDBT_MAX_KW` | `25` | Límite de PDBT |
 | `LIMITE_DOMESTICA_KW` | `25` | Supuesto para tarifas domésticas |
 | `TAR_DEMANDA` | `GDMTH`, `GDMTO` | Tarifas que facturan demanda |
@@ -806,7 +819,7 @@ Después de regenerarlos basta con recargar el tablero (se piden con `no-cache`)
 
 | Constante | Valor | Descripción |
 |---|---|---|
-| `IVA` | `0.16` | Impuesto |
+| `IVA` | `0` | Los montos del tablero y del mapa son sin IVA |
 | `PERFIL_HORARIO` | base 0.2, intermedia 0.62, semipunta 0, punta 0.18 | Reparto GDMTH sin desglose horario |
 | `FACTOR_CARGA` | GDMTH 0.57, GDMTO 0.55 | Para la demanda facturable |
 
@@ -881,7 +894,7 @@ Puntos a cuidar:
 
 1. Cambia `CONFIG.mesInicio` y `CONFIG.mesFin` en `src/lib/constants.ts`.
 2. Actualiza los meses fijos del filtro «Fin del recibo»: opciones en `components/TopBar.tsx`, el cálculo de `finCat` en `data/buildModel.ts` (`"2026-01"`, `"2026-02"`) y `filterParts` en `map/points.ts`.
-3. Si cambia el año base del tablero, ajusta `ANIO_DESDE` en `dash/rows.ts`.
+3. El tablero toma el mismo periodo automáticamente (`MES_DESDE`/`MES_HASTA` leen `CONFIG`).
 4. Sube `CACHE_VERSION` en `model.worker.ts` si cambió la forma de los datos guardados.
 
 **Agregar o reasignar una zona:** edita `src/lib/zonasDefault.ts` (o las vistas opcionales de §9.4).
