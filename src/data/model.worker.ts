@@ -1,6 +1,7 @@
 /* Hilo aparte: pide los datos a Supabase (con caché local), arma el modelo y lo entrega con las matrices
    transferidas sin copiar. Así el hilo principal solo dibuja. */
 import { buildModel } from "./buildModel";
+import { cargarOficial, type Oficial } from "./oficial";
 import { CONFIG } from "../lib/constants";
 import { DEFAULT_ZONAS, DEFAULT_ZONA_MUNICIPIO } from "../lib/zonasDefault";
 import type { Model, RawData } from "./types";
@@ -16,19 +17,23 @@ export type WorkerOut =
   | { type: "auth" }
   | { type: "toast"; text: string; ms: number };
 
-const CACHE_VERSION = 3;   // 2: columnas de precio sin IVA, lectura estimada, ubicación confiable y zona · 3: columnas del tablero (tarifa del mes, consumo atípico)
+const CACHE_VERSION = 3;   // el caché guarda los datos crudos: la limpieza se vuelve a aplicar en cada carga   // 2: columnas de precio sin IVA, lectura estimada, ubicación confiable y zona · 3: columnas del tablero (tarifa del mes, consumo atípico)
 let token = "";
 let uid = "";
 class AuthError extends Error {}
 const EMPTY: RawData = { inmuebles: [], historial: [], zonas: DEFAULT_ZONAS, zonaMunicipio: DEFAULT_ZONA_MUNICIPIO };
 
+/* Tarifas CFE y catálogo NodosP: se cargan aquí (no en el tablero) porque el costeo es parte de la limpieza única.
+   Si faltan, el costo se queda con el subtotal del recibo y el tablero avisa con model.oficial.errores. */
+let oficial: Oficial | null = null;
 function postModel(raw: RawData, source: "cache" | "red" | "archivo" | "vacio") {
-  const model = buildModel(raw);
+  const model = buildModel(raw, oficial);
   const t: Transferable[] = [
     model.kwh.buffer, model.kw.buffer, model.imp.buffer, model.pr.buffer, model.sub.buffer, model.est.buffer, model.depIdx.buffer, model.finCat.buffer,
     model.histOff.buffer, model.hKey.buffer, model.hKwh.buffer, model.hKw.buffer, model.hImp.buffer, model.hPr.buffer, model.hSrc.buffer,
     model.hPrS.buffer, model.hSub.buffer, model.hOri.buffer, model.hEst.buffer, model.hDud.buffer,
     model.hFmt.buffer, model.hAjus.buffer, model.hCAt.buffer,
+    model.kwe.buffer, model.kws.buffer, model.hKwE.buffer, model.hKwS.buffer, model.hKwO.buffer, model.hCos.buffer, model.hCosS.buffer,
     ...Object.values(model.catIdx).map((a) => a.buffer),
     ...model.zones.map((z) => z.members.buffer), ...model.subs.map((s) => s.members.buffer)
   ];
@@ -118,6 +123,7 @@ const fingerprint = (raw: RawData) => hash(JSON.stringify(raw.inmuebles)) + "|" 
 interface Cached { v: number; t: number; fp: string; raw: RawData }
 
 async function run() {
+  oficial = await cargarOficial().catch((e) => ({ tar: null, nodos: null, errores: [String((e as Error)?.message ?? e)] }));
   if (CONFIG.datosUrl) {
     try {
       const raw = (await (await fetch(CONFIG.datosUrl)).json()) as Partial<RawData>;

@@ -1,3 +1,6 @@
+import type { RefFc, Row } from "./registros";
+import type { Oficial } from "./oficial";
+
 export interface Zona { id: number; nombre: string; lat: number; lon: number }
 export interface ZonaMunicipio { cve_mun: string; municipio: string; zona_id: number }
 
@@ -52,6 +55,11 @@ export type SinPrecio = "consumo_minimo" | "atipico" | "refacturacion" | "sin_de
 export interface HistRow {
   key: string; kwh: number; kw: number; sub: number; pr: number;
   est: boolean; dud: boolean; sinPr: SinPrecio | null;
+  /** Demanda ya limpia (la misma del tablero): kwSrc 1 = medida (validada), 2 = estimada con el consumo; kw = NaN si no hay.
+      kwFix = motivo si el kW del recibo se corrigió; kwOrig = kW tal como venía */
+  kwSrc: 0 | 1 | 2; kwFix: string; kwOrig: number;
+  /** Costo sin IVA (el mismo del tablero): subtotal del recibo o, si falta, la tabla oficial de CFE (cfe = true) */
+  costo: number; cfe: boolean;
 }
 
 /** Todo lo que el worker entrega a la interfaz. Las matrices se transfieren sin copiar. */
@@ -82,6 +90,15 @@ export interface Model {
   /** Solo para el tablero de recibos (historial_calculo): tarifa del recibo en ese mes ("" si no viene),
       formato del recibo (0 sin dato), mes ajustado y consumo atípico (1 = marcado) */
   hTar: string[]; hFmt: Uint8Array; hAjus: Uint8Array; hCAt: Uint8Array;
+  /** Datos armonizados (limpieza, estimaciones y costeo en el worker): un Row por mes del historial (Row.j = índice
+      en las columnas planas). El tablero los filtra por periodo; el mapa lee las columnas de abajo, sacadas de ellos. */
+  rows: Row[]; refFc: RefFc; oficial: Oficial | null;
+  /** Demanda limpia por mes de la línea de tiempo (N×M): kwe = kW validado o estimado (NaN = sin demanda);
+      kws = 0 sin demanda, 1 medida, 2 estimada */
+  kwe: Float64Array; kws: Uint8Array;
+  /** Lo mismo en el historial completo, más el costo armonizado: hKwE, hKwS, hKwO (kW original), hFix (motivo de la
+      corrección), hCos (costo sin IVA) y hCosS (0 sin costo, 1 subtotal, 2 tabla CFE) */
+  hKwE: Float64Array; hKwS: Uint8Array; hKwO: Float64Array; hFix: string[]; hCos: Float64Array; hCosS: Uint8Array;
   /** GeoJSON de los puntos como texto: se vuelve un Blob y MapLibre lo procesa en su propio hilo */
   pointsJson: string;
 }

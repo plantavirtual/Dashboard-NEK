@@ -2,6 +2,8 @@ import { CAT_PALETTE, CONFIG, FEATURE_COLORS, SIN_PRECIO, TARIFA_COLORS, UBIC_CO
 import { catLabel } from "../lib/categories";
 import { makeScale, classOf } from "../lib/scales";
 import { mulberry32, normName } from "../lib/format";
+import { calidadMes, construirRegistros, normTarifa } from "./registros";
+import { aplicarOficial, type Oficial } from "./oficial";
 import type {
   CatMode, CatScale, Measure, Model, MonthInfo, Prop, RawData, Scale, SubInfo, ZoneInfo
 } from "./types";
@@ -24,7 +26,7 @@ function monthList(inicio: string, fin: string): MonthInfo[] {
 }
 
 /** Construye todo el modelo fuera del hilo principal. Entrega matrices tipadas en vez de miles de objetos. */
-export function buildModel(data: RawData): Model {
+export function buildModel(data: RawData, oficial: Oficial | null = null): Model {
   const months = monthList(CONFIG.mesInicio, CONFIG.mesFin);
   const M = months.length;
   const mIndex = new Map(months.map((m, i) => [m.key, i]));
@@ -64,49 +66,65 @@ export function buildModel(data: RawData): Model {
     return p;
   });
 
-  // ---- Historial: matrices de la línea de tiempo + columnas planas del historial completo
+  // ---- Historial: un solo registro por inmueble y mes (regla de calidadMes), y de ahí las matrices de la línea de
+  // tiempo y las columnas planas del historial completo. El mapa y el tablero leen estos mismos meses.
   const bucket: number[][] = Array.from({ length: N }, () => []);
   for (let j = 0; j < data.historial.length; j++) {
     const r = data.historial[j];
     const i = byRpu.get(String(r.rpu));
     if (i == null) continue;
-    const key = String(r.periodo_inicio).slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(key)) continue;
+    if (!/^\d{4}-\d{2}$/.test(String(r.periodo_inicio).slice(0, 7))) continue;
     bucket[i].push(j);
-    const mi = mIndex.get(key);
-    if (mi == null) continue;
-    const o = i * M + mi;
-    // El mapa compara con el precio sin IVA; la demanda dudosa no se colorea ni se promedia
-    kwh[o] = num(r.kwh); kw[o] = flag(r.demanda_dudosa) ? NaN : num(r.kw); imp[o] = num(r.importe);
-    pr[o] = num(r.precio_sin_iva); sub[o] = num(r.subtotal); est[o] = flag(r.lectura_estimada) ? 1 : 0;
   }
+  const ym = (r: Record<string, any>) => {
+    const k = String(r.periodo_inicio).slice(0, 7);
+    return +k.slice(0, 4) * 12 + (+k.slice(5, 7) - 1) - EPOCH;
+  };
+  let repetidos = 0;
+  const unicos: Record<string, any>[][] = bucket.map((b) => {
+    const porMes = new Map<number, Record<string, any>>();
+    for (const j of b) {
+      const r = data.historial[j], k = ym(r), prev = porMes.get(k);
+      if (prev) repetidos++;
+      const q = (x: Record<string, any>) => calidadMes(num(x.precio_sin_iva), num(x.subtotal));
+      const kw = (x: Record<string, any>) => { const v = num(x.kwh); return isFinite(v) ? v : -Infinity; };
+      if (!prev || q(r) > q(prev) || (q(r) === q(prev) && kw(r) > kw(prev))) porMes.set(k, r);
+    }
+    return [...porMes.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1]);
+  });
+  if (repetidos) console.info(`${repetidos} meses repetidos (mismo inmueble y mes) se contaron una sola vez.`);
   let total = 0;
-  for (const b of bucket) total += b.length;
+  for (const b of unicos) total += b.length;
   const histOff = new Uint32Array(N + 1), hKey = new Uint16Array(total);
   const hKwh = new Float64Array(total), hKw = new Float64Array(total), hImp = new Float64Array(total), hPr = new Float64Array(total);
   const hSrc = new Uint8Array(total);
   const hPrS = new Float64Array(total), hSub = new Float64Array(total);
   const hOri = new Uint8Array(total), hEst = new Uint8Array(total), hDud = new Uint8Array(total);
-  // Solo para el tablero de recibos: tarifa, formato, ajuste y consumo atípico de cada mes (historial_calculo)
+  // Tarifa (normalizada), formato, ajuste y consumo atípico de cada mes (historial_calculo)
   const hTar = new Array<string>(total), hFmt = new Uint8Array(total), hAjus = new Uint8Array(total), hCAt = new Uint8Array(total);
-  const ym = (r: Record<string, any>) => {
-    const k = String(r.periodo_inicio).slice(0, 7);
-    return +k.slice(0, 4) * 12 + (+k.slice(5, 7) - 1) - EPOCH;
-  };
   let w = 0;
   for (let i = 0; i < N; i++) {
     histOff[i] = w;
-    const rows = bucket[i].map((j) => data.historial[j]).sort((a, b) => ym(a) - ym(b));
-    for (const r of rows) {
+    for (const r of unicos[i]) {
       hKey[w] = ym(r); hKwh[w] = num(r.kwh); hKw[w] = num(r.kw); hImp[w] = num(r.importe); hPr[w] = num(r.precio_kwh);
       hSrc[w] = r.precio_fuente === "impreso" ? 1 : r.precio_fuente === "importe" ? 2 : 0;
       hPrS[w] = num(r.precio_sin_iva); hSub[w] = num(r.subtotal); hOri[w] = oriCode(r.precio_origen);
       hEst[w] = flag(r.lectura_estimada) ? 1 : 0; hDud[w] = flag(r.demanda_dudosa) ? 1 : 0;
-      hTar[w] = r.tarifa == null ? "" : String(r.tarifa).trim(); hFmt[w] = Number(r.formato) || 0;
+      hTar[w] = r.tarifa == null || String(r.tarifa).trim() === "" ? "" : normTarifa(String(r.tarifa)); hFmt[w] = Number(r.formato) || 0;
       hAjus[w] = flag(r.ajustado) ? 1 : 0; hCAt[w] = flag(r.consumo_atipico) ? 1 : 0;
+      const mi = mIndex.get(String(r.periodo_inicio).slice(0, 7));
+      if (mi != null) {
+        const o = i * M + mi;
+        // El mapa compara con el precio sin IVA; la demanda de la matriz se llena después, ya validada
+        kwh[o] = hKwh[w]; imp[o] = hImp[w]; pr[o] = hPrS[w]; sub[o] = hSub[w]; est[o] = hEst[w];
+      }
       w++;
     }
     const p = props[i];
+    // Tarifa del inmueble = la de su último recibo (normalizada); si el historial no la trae, la del padrón
+    let tarUlt = "";
+    for (let j = w - 1; j >= histOff[i] && !tarUlt; j--) tarUlt = hTar[j];
+    p.tarifa = tarUlt || (p.tarifa ? normTarifa(p.tarifa) : "");
     let has = false;
     for (let k = 0; k < M && !has; k++) has = isFinite(kwh[i * M + k]) || isFinite(imp[i * M + k]);
     p.hasHist = has;
@@ -130,6 +148,25 @@ export function buildModel(data: RawData): Model {
     const idx: number[] = [];
     for (const p of props) if (p.zone === z.id) idx.push(p.i);
     z.members = Int32Array.from(idx); z.count = idx.length;
+  }
+
+  // ---- Limpieza única (la misma para el mapa y el tablero): validación y estimación de demanda, lectura estimada
+  // y costo con la tabla oficial de CFE. Cada Row corresponde a la posición j de las columnas planas.
+  const base = construirRegistros({ N, props, zones, histOff, hKey, hKwh, hKw, hImp, hSub, hPrS, hOri, hEst, hDud, hTar, hFmt, hAjus, hCAt });
+  const rows = aplicarOficial(base.rows, oficial);
+  const hKwE = new Float64Array(total).fill(NaN), hKwS = new Uint8Array(total), hKwO = new Float64Array(total).fill(NaN);
+  const hFix = new Array<string>(total).fill(""), hCos = new Float64Array(total).fill(NaN), hCosS = new Uint8Array(total);
+  const kwe = new Float64Array(N * M).fill(NaN), kws = new Uint8Array(N * M);
+  for (const r of rows) {
+    const j = r.j;
+    hKwS[j] = r.kwSrc === "medida" ? 1 : r.kwSrc === "estimada" ? 2 : 0;
+    hKwE[j] = hKwS[j] ? r.kwEst : NaN; hKwO[j] = hKw[j]; hFix[j] = r.kwFix;
+    hCosS[j] = r.src === "subtotal" ? 1 : r.src === "cfe" ? 2 : 0; hCos[j] = hCosS[j] ? r.total : NaN;
+    const mi = mIndex.get(r.per);
+    if (mi == null) continue;
+    const o = r.i * M + mi;
+    kwe[o] = hKwE[j]; kws[o] = hKwS[j];
+    kw[o] = hKwS[j] === 1 ? r.kw : NaN;   // kW medido y validado (sin estimaciones)
   }
 
   // ---- Dependencias, fin del último recibo
@@ -175,7 +212,7 @@ export function buildModel(data: RawData): Model {
   const subs = buildSubgroups(zones, props);
 
   // ---- Escalas (todas las medidas, todos los meses de la línea de tiempo)
-  const mats: Record<Measure, Float64Array> = { consumo: kwh, demanda: kw, precio: pr };
+  const mats: Record<Measure, Float64Array> = { consumo: kwh, demanda: kwe, precio: pr };
   const scales = {} as Record<Measure, Scale>;
   for (const measure of ["consumo", "precio", "demanda"] as Measure[]) {
     const src = mats[measure];
@@ -210,7 +247,7 @@ export function buildModel(data: RawData): Model {
       // -2 = lectura estimada: el kWh del mes no es una lectura del medidor (no es consumo cero)
       o["k" + k] = est[p.i * M + k] ? -2 : classOf(kwh[p.i * M + k], scales.consumo.breaks);
       o["p" + k] = classOf(pr[p.i * M + k], scales.precio.breaks);
-      o["w" + k] = classOf(kw[p.i * M + k], scales.demanda.breaks);
+      o["w" + k] = classOf(kwe[p.i * M + k], scales.demanda.breaks);
     }
     feats.push(`{"type":"Feature","geometry":{"type":"Point","coordinates":[${p.lon},${p.lat}]},"properties":${JSON.stringify(o)}}`);
   }
@@ -218,7 +255,8 @@ export function buildModel(data: RawData): Model {
 
   return {
     N, M, months, props, zones, subs, deps, hasEndColumn, kwh, kw, imp, pr, sub, est, catIdx, cats, depIdx, finCat, scales, month0,
-    histOff, hKey, hKwh, hKw, hImp, hPr, hSrc, hPrS, hSub, hOri, hEst, hDud, hTar, hFmt, hAjus, hCAt, pointsJson
+    histOff, hKey, hKwh, hKw, hImp, hPr, hSrc, hPrS, hSub, hOri, hEst, hDud, hTar, hFmt, hAjus, hCAt,
+    rows, refFc: base.ref, oficial, kwe, kws, hKwE, hKwS, hKwO, hFix, hCos, hCosS, pointsJson
   };
 }
 
