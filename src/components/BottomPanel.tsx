@@ -110,7 +110,8 @@ function Timeline() {
     return Array.from({ length: v.model.M }, (_, k) => {
       if (!n) return 0;
       let c = 0;
-      for (const i of v.visible) if (isFinite(mat[i * v.model.M + k])) c++;
+      // En consumo, un mes de lectura estimada no cuenta como registro (igual que en las píldoras y el tablero)
+      for (const i of v.visible) { const o = i * v.model.M + k; if (isFinite(mat[o]) && !(measure === "consumo" && v.model.est[o])) c++; }
       return c / n;
     });
   }, [v, measure]);

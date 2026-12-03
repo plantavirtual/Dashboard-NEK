@@ -40,7 +40,9 @@ export function HoverCard({ map }: { map: MLMap | null }) {
   const row = hist.find((r) => r.key === m.key);
   const estimado = measure === "consumo" && row?.est === true;
   const sinDato = measure === "precio" && row?.sinPr ? SIN_PRECIO_TXT[row.sinPr]
-    : measure === "demanda" && row?.dud ? "demanda dudosa" : "sin dato";
+    : "sin dato";
+  // Demanda estimada con el consumo (tarifas que no la miden): se dice, igual que en el tablero
+  const estimadaKw = measure === "demanda" && row?.kwSrc === 2;
   const zonaCfe = [p.division, p.zonaDist].filter(Boolean).join(" · ");
   const catColor = cat ? model.cats[colorBy].colors[model.catIdx[colorBy][p.i]] ?? NODATA : NODATA;
   const prom = (
@@ -66,12 +68,11 @@ export function HoverCard({ map }: { map: MLMap | null }) {
           <div className="hc-row" style={cat ? { marginTop: 6 } : undefined}>
             <span className="dot" style={cat ? { background: "transparent", boxShadow: "inset 0 0 0 1.3px #c3c5cf" } : { background: estimado ? ESTIMADA : colorForValue(model, measure, v) }} />
             <span>{MEASURES[measure].title} en {MES_CORTO[m.m]} {m.y}:{" "}
-              <b>{measure === "demanda" && p.demandaAplica === false ? "N/A"
-                : estimado ? "lectura estimada"
-                : isFinite(v) ? <>{fmtMeasure(measure, v)}{measure === "precio" && " sin IVA"}</> : sinDato}</b></span>
+              <b>{estimado ? "lectura estimada"
+                : isFinite(v) ? <>{fmtMeasure(measure, v)}{measure === "precio" && " sin IVA"}{estimadaKw && " (estimada)"}</> : sinDato}</b></span>
           </div>
           <div className="hc-avg">Promedio: <b>{fmtEnergy(st.kwh)}</b>/mes
-            {p.demandaAplica === false ? " · demanda N/A" : isFinite(st.kw) ? <> · <b>{fmtKw(st.kw)}</b></> : null}
+            {isFinite(st.kw) ? <> · <b>{fmtKw(st.kw)}</b>{st.nwe ? " est." : ""}</> : null}
             {isFinite(st.pr) && <> · <b>{fmtPrice(st.pr)}</b> sin IVA</>}
             {prom}</div>
         </>

@@ -16,7 +16,7 @@ export function Login({ onLogin }: { onLogin: (s: Session) => void }) {
   return (
     <div id="login">
       <form onSubmit={submit}>
-        <h1>Mapa de Inmuebles</h1>
+        <h1>NEK - SEDENER</h1>
         <p>Inicia sesión para ver los datos.</p>
         <label>Correo<input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label>Contraseña<input type="password" autoComplete="current-password" required value={pass} onChange={(e) => setPass(e.target.value)} /></label>

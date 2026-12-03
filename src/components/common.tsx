@@ -20,8 +20,9 @@ export function colorForValue(model: Model, measure: Measure, v: number): string
 }
 
 /** Promedios de un conjunto de meses del historial. El precio es sin IVA y ponderado por kWh: Σ subtotal / Σ kWh de
-    los meses con precio comparable (la misma fórmula que las píldoras de zona). nk, nw, ns, np: cuántos meses tienen
-    consumo, demanda, subtotal y precio. Los meses de lectura estimada y de demanda dudosa ya vienen en NaN. */
+    los meses con precio comparable (la misma fórmula que las píldoras de zona y el tablero). nk, nw, ns, np: cuántos meses
+    tienen consumo, demanda, subtotal y precio. Los meses de lectura estimada vienen en NaN; la demanda ya viene validada
+    (o estimada con el consumo) desde el worker, igual que en el tablero. */
 export function histStats(h: HistRow[]) {
   const m = (f: (r: HistRow) => number) => mean(h.map(f));
   const c = (f: (r: HistRow) => number) => h.filter((r) => isFinite(f(r))).length;
@@ -30,6 +31,8 @@ export function histStats(h: HistRow[]) {
   return {
     n: h.length, kwh: m((r) => r.kwh), kw: m((r) => r.kw), sub: m((r) => r.sub), pr: sk ? ss / sk : NaN,
     nk: c((r) => r.kwh), nw: c((r) => r.kw), ns: c((r) => r.sub), np,
+    /** Costo armonizado (el del tablero): subtotal o tabla CFE; nCfe = meses calculados con la tabla, nwe = meses de demanda estimada */
+    cos: m((r) => r.costo), nc: c((r) => r.costo), nCfe: h.filter((r) => r.cfe).length, nwe: h.filter((r) => r.kwSrc === 2).length,
     desde: h.length ? h[0].key : null, hasta: h.length ? h[h.length - 1].key : null
   };
 }

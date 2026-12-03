@@ -46,7 +46,7 @@ export function Chart(p: {
         {keys.map((key, j) => {
           const v = vals[j], x = L + j * bw + (bw - barW) / 2, sel = key === selKey;
           const k = tIndex.has(key) ? String(tIndex.get(key)) : "";
-          const tip = `${keyLabel(key)}: ${isFinite(v) ? fmt(v) : notes?.[j] ?? "sin registro"}`;
+          const tip = `${keyLabel(key)}: ${isFinite(v) ? fmt(v) + (notes?.[j] ? " · " + notes[j] : "") : notes?.[j] ?? "sin registro"}`;
           const [yy, mm] = key.split("-").map(Number);
           return (
             <g key={key}>

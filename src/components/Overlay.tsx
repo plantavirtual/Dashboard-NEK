@@ -15,11 +15,11 @@ function cardText(a: Agg | undefined, colorBy: ColorBy, nombre: string) {
   if (isCatMode(colorBy)) { if (a.top) val += ` · ${Math.round((a.topShare ?? 0) * 100)}% ${a.top}`; }
   else if (measureOf(colorBy) === "precio") val += " · " + fmtPrice(a.avg.precio);
   // La demanda sale de menos inmuebles que el consumo (sólo algunas tarifas la miden): se dice de cuántos
-  else if (dem) val += a.nd ? ` · dem. máx. mediana ${fmtKw(a.avg.demanda)} (${inm(a.nd)})` : " · sin demanda registrada";
+  else if (dem) val += a.nd ? ` · dem. mediana ${fmtKw(a.avg.demanda)} (${inm(a.nd)}${a.ne ? `, ${nfInt.format(a.ne)} estimada${a.ne === 1 ? "" : "s"}` : ""})` : " · sin demanda registrada";
   // "312 de 340 inmuebles" si a algunos les falta el mes, "340 inmuebles" si no
   val = (a.nk < a.count ? `${nfInt.format(a.nk)} de ${nfInt.format(a.count)}` : nfInt.format(a.count)) + " inmuebles · " + val;
   let title = `${nombre} — ${nfInt.format(a.count)} inmuebles; ${nfInt.format(a.nk)} con consumo en el mes forman el total`;
-  if (dem && a.nd) title += `. Demanda: mediana de la demanda máxima registrada en el mes, entre los ${inm(a.nd)} cuya tarifa mide demanda`;
+  if (dem && a.nd) title += `. Demanda: mediana de la demanda del mes entre ${inm(a.nd)}: kW medido y validado, o estimado con el consumo cuando la tarifa no lo mide (los mismos datos del tablero)`;
   return { val, title };
 }
 

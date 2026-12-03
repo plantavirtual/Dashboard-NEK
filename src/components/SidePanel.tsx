@@ -7,12 +7,13 @@ import { Chart } from "./Chart";
 import { SIN_PRECIO_TXT } from "../lib/constants";
 import { FeatChips, endLabel, histStats, ventana12 } from "./common";
 
-function Box(p: { lab: string; v: number; f: (v: number) => string; unit: string; na: string; n: number }) {
+function Box(p: { lab: string; v: number; f: (v: number) => string; unit: string; na: string; n: number; nota?: string }) {
   return (
     <div className="sbox">
       <div className="lab">{p.lab}</div>
       {isFinite(p.v)
-        ? <><div className="num">{p.f(p.v)}<small>{p.unit}</small></div>{p.n < 12 && <div className="flag">{p.n} de 12 meses con dato</div>}</>
+        ? <><div className="num">{p.f(p.v)}<small>{p.unit}</small></div>{p.n < 12 && <div className="flag">{p.n} de 12 meses con dato</div>}
+          {p.nota && <div className="flag">{p.nota}</div>}</>
         : <div className="num na">{p.na}</div>}
     </div>
   );
@@ -44,7 +45,6 @@ export function SidePanel() {
     const zone = model.zones.find((z) => z.id === p.zone);
     const sub = p.sub >= 0 ? model.subs[p.sub] : undefined;
     const st = histStats(hist), v12 = ventana12(hist), s12 = histStats(v12.h);
-    const sinDemanda = p.demandaAplica === false;
     const det: [string, string][] = [
       ["Dependencia", p.dependencia], ["Zona de Agrupación", (zone ? zone.nombre : "—") + (sub && !sub.single ? " · " + sub.nombre : "")],
       ...(p.region ? [[p.regionTipo, p.region] as [string, string]] : []), ["Municipio", p.municipio || "—"], ["RPU", p.rpu || "—"],
@@ -86,23 +86,29 @@ export function SidePanel() {
         <dl className="details">{det.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
         <div className="summary">
           <Box lab="Consumo promedio" v={s12.kwh} f={(v) => nfInt.format(v)} unit="kWh/mes" na="Sin dato" n={s12.nk} />
-          <Box lab="Demanda promedio" v={sinDemanda ? NaN : s12.kw} f={(v) => (v < 100 ? nf1 : nfInt).format(v)} unit="kW" na={sinDemanda ? "N/A" : "Sin dato"} n={s12.nw} />
-          <Box lab="Subtotal promedio" v={s12.sub} f={(v) => "$" + nfInt.format(v)} unit="MXN/mes sin IVA" na="Sin dato" n={s12.ns} />
+          <Box lab="Demanda promedio" v={s12.kw} f={(v) => (v < 100 ? nf1 : nfInt).format(v)} unit="kW" na="Sin dato" n={s12.nw}
+            nota={s12.nwe ? (s12.nwe === s12.nw ? "Estimada con el consumo" : `${s12.nwe} meses estimados con el consumo`) : undefined} />
+          <Box lab="Costo promedio" v={s12.cos} f={(v) => "$" + nfInt.format(v)} unit="MXN/mes sin IVA" na="Sin dato" n={s12.nc}
+            nota={s12.nCfe ? `${s12.nCfe} ${s12.nCfe === 1 ? "mes calculado" : "meses calculados"} con la tabla CFE` : undefined} />
           <Box lab="Precio promedio" v={s12.pr} f={(v) => "$" + nf2.format(v)} unit="por kWh sin IVA" na="Sin dato" n={s12.np} />
         </div>
         <div className="basis">
           {st.n
-            ? <>Promedios de los últimos 12 meses ({keyLabel(v12.ini!)} – {keyLabel(v12.fin!)}) · historial completo: {st.n} meses desde {keyLabel(st.desde!)} · precio y subtotal sin IVA</>
+            ? <>Promedios de los últimos 12 meses ({keyLabel(v12.ini!)} – {keyLabel(v12.fin!)}) · historial completo: {st.n} meses desde {keyLabel(st.desde!)} · precio y costo sin IVA · la demanda y el costo son los mismos del tablero de recibos</>
             : "Sin historial registrado"}
           {estimados && <> · Los meses de lectura estimada no cuentan como consumo: CFE no leyó el medidor.</>}
           {isFinite(p.kwhEst) && <> El último recibo cobra energía sin imprimir kWh; por lo cobrado serían unos <b>{nfInt.format(p.kwhEst)} kWh</b> (estimación).</>}
         </div>
         <Chart {...common} title="Consumo" unit="kWh" vals={serie((r) => r.kwh)} color="#a9b6ee" fmt={fmtEnergy} emptyText="Sin historial registrado" prom={prom(st.kwh, s12.kwh, s12.nk)}
           notes={nota((r) => (r.est ? "lectura estimada (CFE no leyó el medidor)" : null))} />
-        <Chart {...common} title="Demanda" unit="kW" vals={serie((r) => r.kw)} color="#f0b3c4" fmt={fmtKw} notes={nota((r) => (r.dud ? "demanda dudosa, en revisión" : null))}
-          emptyText={!st.n ? "Sin historial registrado" : sinDemanda ? "N/A: la tarifa de este inmueble no registra demanda" : "Sin registros de demanda"} prom={prom(st.kw, s12.kw, s12.nw)} />
-        <Chart {...common} title="Subtotal sin IVA" unit="MXN" vals={serie((r) => r.sub)} color="#9fd5bb" fmt={fmtMoney}
-          emptyText={!st.n ? "Sin historial registrado" : "Sin montos facturados"} prom={prom(st.sub, s12.sub, s12.ns)} />
+        <Chart {...common} title="Demanda" unit="kW" vals={serie((r) => r.kw)} color="#f0b3c4" fmt={fmtKw}
+          notes={nota((r) => (r.kwSrc === 2 ? "estimada con el consumo (la tarifa no mide demanda)"
+            : r.kwFix ? `corregida: ${r.kwFix}${isFinite(r.kwOrig) ? ` (el recibo dice ${fmtKw(r.kwOrig)})` : ""}`
+            : r.kwSrc === 0 && r.dud ? "demanda dudosa, sin meses válidos para reemplazarla" : null))}
+          emptyText={!st.n ? "Sin historial registrado" : "Sin registros de demanda"} prom={prom(st.kw, s12.kw, s12.nw)} />
+        <Chart {...common} title="Costo sin IVA" unit="MXN" vals={serie((r) => r.costo)} color="#9fd5bb" fmt={fmtMoney}
+          notes={nota((r) => (r.cfe ? "calculado con la tabla oficial de CFE: el recibo no trae subtotal" : null))}
+          emptyText={!st.n ? "Sin historial registrado" : "Sin montos facturados"} prom={prom(st.cos, s12.cos, s12.nc)} />
         <Chart {...common} title="Precio por kWh sin IVA" unit="MXN/kWh" vals={serie((r) => r.pr)} color="#f3cf96" fmt={(v) => "$" + nf2.format(v)}
           emptyText={st.n ? "Sin meses con precio comparable" : "Sin historial registrado"} prom={prom(st.pr, s12.pr, s12.np)}
           notes={nota((r) => (r.sinPr ? SIN_PRECIO_TXT[r.sinPr] : null))} />
