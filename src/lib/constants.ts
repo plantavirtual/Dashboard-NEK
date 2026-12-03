@@ -14,8 +14,10 @@ export const CONFIG = {
   pageSize: 1000,        // Supabase limita a 1000 filas por petición por omisión
   concurrency: 8,        // peticiones en paralelo por vista
   cacheMinutes: 10,      // no se vuelve a pedir a Supabase si el caché local es más reciente
-  // Línea de tiempo: 13 meses (AAAA-MM). El panel de cada inmueble muestra el historial completo.
-  mesInicio: "2025-02",
+  // Periodo único del proyecto (AAAA-MM, ambos incluidos): lo usan la línea de tiempo del mapa Y el tablero de recibos
+  // (dash/rows.ts importa estas dos constantes). Para cambiar el periodo de las dos secciones, edita solo estas líneas.
+  // El panel de cada inmueble sigue mostrando el historial completo.
+  mesInicio: "2025-01",
   mesFin: "2026-02",
   endColumn: "recibo_fin"
 };
